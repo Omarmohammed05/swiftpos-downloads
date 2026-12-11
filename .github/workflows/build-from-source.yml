@@ -1,0 +1,209 @@
+name: build-from-source
+
+# Builds SwiftPOS on the public installers repo so the build minutes are free and the source repo can stay private
+# forever. The source is checked out with SOURCE_TOKEN, which only needs read access to Omarmohammed05/swiftpos:
+# nothing in this workflow writes to the source repo.
+#
+# A dry run is the default: with no release_tag the installers go on a draft release named build-<run id>, which
+# nobody can download until it is published by hand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'tag or branch in Omarmohammed05/swiftpos to build'
+        required: true
+        default: 'master'
+      release_tag:
+        description: 'release tag to publish under. Leave empty for a dry run'
+        required: false
+        default: ''
+      publish:
+        description: 'publish the release (false = draft, dry run)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+          - os: macos-latest
+            script: dist:mac
+          - os: ubuntu-latest
+            script: dist:linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Omarmohammed05/swiftpos
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/smoke.mjs
+      - run: node tests/concurrency.mjs
+      - run: node tests/features.mjs
+      - run: node tests/permissions.mjs
+      - run: node tests/catalogue.mjs
+      - run: node tests/import.mjs
+      - run: node tests/folder-sync.mjs
+      - run: node tests/drawer.mjs
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/keyboard.mjs
+      - run: node tests/sweep.mjs
+      - run: node tests/sweep-ui.mjs
+      - run: node tests/ui-motion.mjs
+        env:
+          CHROME_PATH: ''
+      - run: npm run ${{ matrix.script }} -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: mac downloads (HFS+ dmg + zip, gated on a real attach)
+        if: ${{ matrix.os == 'macos-latest' }}
+        run: bash scripts/make-mac-downloads.sh
+      - name: attach the installers to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+          name: ${{ inputs.release_tag != '' && inputs.release_tag || format('SwiftPOS build {0}', github.run_id) }}
+          body: ${{ inputs.release_tag != '' && format('SwiftPOS {0}, built from {1} at {2}.', inputs.release_tag, inputs.source_ref, github.sha) || format('Dry run of the build pipeline from {0}. This release is a draft, nothing here is published.', inputs.source_ref) }}
+          draft: ${{ !inputs.publish }}
+          files: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
+            release/*.AppImage
+
+  verify-mac:
+    name: verify mac ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26, macos-26-intel]
+    steps:
+      - name: download the dmg and zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          REPO="${{ github.repository }}"
+          RID=""
+          for i in $(seq 1 30); do
+            RID=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/releases?per_page=100" \
+                  | jq -r --arg t "$TAG" '.[] | select(.tag_name==$t) | .id' | head -1)
+            [ -n "$RID" ] && break
+            echo "waiting for release $TAG ($i/30)"; sleep 20
+          done
+          [ -n "$RID" ] || { echo "::error::no release with tag $TAG after 10 minutes"; exit 1; }
+          curl -sf -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/releases/$RID/assets" \
+            | jq -r '.[] | "\(.id) \(.name)"' | while read -r id name; do
+              case "$name" in
+                *.dmg|*.zip) curl -sfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+                               "https://api.github.com/repos/$REPO/releases/assets/$id" -o "dl/$name" ;;
+              esac
+            done
+          ls -l dl
+          ls dl/*.dmg >/dev/null || { echo "::error::no dmg downloaded"; exit 1; }
+      - name: verify, attach and look inside the dmg
+        run: |
+          set -euo pipefail
+          DMG=$(ls dl/*.dmg | head -1)
+          hdiutil verify "$DMG"
+          hdiutil imageinfo "$DMG" | grep -iE 'Format|Partition Type|Filesystem|Checksum Type' | head -12
+          rm -rf /tmp/spmnt && mkdir -p /tmp/spmnt
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint /tmp/spmnt "$DMG"
+          test -x /tmp/spmnt/SwiftPOS.app/Contents/MacOS/SwiftPOS || { echo "::error::no SwiftPOS binary inside the image"; exit 1; }
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /tmp/spmnt/SwiftPOS.app/Contents/Info.plist
+          file /tmp/spmnt/SwiftPOS.app/Contents/MacOS/SwiftPOS
+          rm -rf /tmp/spcopy && cp -R /tmp/spmnt/SwiftPOS.app /tmp/spcopy
+          hdiutil detach /tmp/spmnt
+          echo "PASS mac ${{ matrix.os }}: dmg verified, attached, app copied off it"
+      - name: the zip also opens
+        run: |
+          set -euo pipefail
+          ZIP=$(ls dl/*.zip 2>/dev/null | head -1 || true)
+          if [ -z "${ZIP:-}" ]; then echo "no zip in this run"; exit 0; fi
+          rm -rf /tmp/spzip && mkdir -p /tmp/spzip
+          ditto -x -k "$ZIP" /tmp/spzip
+          test -x /tmp/spzip/SwiftPOS.app/Contents/MacOS/SwiftPOS || { echo "::error::zip has no SwiftPOS binary"; exit 1; }
+          echo "PASS mac ${{ matrix.os }}: zip extracted"
+
+  verify-windows:
+    name: verify windows ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025, windows-11-arm]
+    steps:
+      - name: download the Setup exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || format('build-{0}', github.run_id) }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dl | Out-Null
+          # the installers live on THIS repo (the public downloads repo), never on the private source repo
+          $repo = "${{ github.repository }}"
+          $tag = $env:TAG
+          $h = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/vnd.github+json"; "User-Agent" = "build-from-source" }
+          $rel = $null
+          for ($i = 1; $i -le 30; $i++) {
+            $rels = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases?per_page=100" -Headers $h
+            $rel = $rels | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
+            if ($rel) { break }
+            Write-Host "waiting for release $tag ($i/30)"
+            Start-Sleep -Seconds 20
+          }
+          if (-not $rel) { throw "no release with tag $tag after 10 minutes" }
+          $dl = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = "application/octet-stream"; "User-Agent" = "build-from-source" }
+          foreach ($a in ($rel.assets | Where-Object { $_.name -like '*.exe' })) {
+            Write-Host "downloading $($a.name) ($($a.size) bytes)"
+            Invoke-WebRequest -Uri "https://api.github.com/repos/$repo/releases/assets/$($a.id)" -Headers $dl -OutFile "dl\$($a.name)" -UseBasicParsing
+          }
+          Get-ChildItem dl | Select-Object Name, Length
+          $setupFile = Get-ChildItem dl -Filter 'SwiftPOS.Setup*.exe' | Select-Object -First 1
+          if (-not $setupFile) { throw 'no SwiftPOS.Setup*.exe in the release' }
+          Get-FileHash $setupFile.FullName -Algorithm SHA256 | Format-List
+      - name: install silently, then launch what got installed
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dl -Filter 'SwiftPOS.Setup*.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'no SwiftPOS.Setup*.exe in the release' }
+          Write-Host "installing $($setup.FullName)"
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -PassThru
+          try { Wait-Process -Id $p.Id -Timeout 300 -ErrorAction Stop } catch {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            throw "the installer did not finish within 5 minutes"
+          }
+          Write-Host "installer exit code: $($p.ExitCode)"
+          Start-Sleep -Seconds 8
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'SwiftPOS.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw 'SwiftPOS.exe was not installed' }
+          $exe | Select-Object FullName, Length, @{n='FileVersion';e={$_.VersionInfo.FileVersion}} | Format-List
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 25
+          $app.Refresh()
+          if ($app.HasExited) { throw "SwiftPOS exited on its own with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+          Get-Process | Where-Object { $_.ProcessName -like 'SwiftPOS*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Write-Host "PASS windows ${{ matrix.os }}: installed, launched and stayed up for 25s"
