@@ -1,0 +1,33 @@
+name: tests-any-branch
+
+# Runs the SwiftPOS test suite for any branch of the private source repo. This repo is public, so the minutes are
+# free, and SOURCE_TOKEN only reads Omarmohammed05/swiftpos — nothing here writes to the source repo.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'branch or tag in Omarmohammed05/swiftpos to test'
+        required: true
+        default: 'master'
+  push:
+    branches: ['ci-tests']
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Omarmohammed05/swiftpos
+          ref: ${{ inputs.source_ref || 'feat/print-raster-status' }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
