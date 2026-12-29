@@ -30,4 +30,6 @@ jobs:
           node-version: 22
       - run: npm ci
       - run: npm run build
+      # the screenshot tests write under /downloads/shots on the shop machine; on a runner that path is created here
+      - run: mkdir -p /downloads/shots
       - run: npm test
