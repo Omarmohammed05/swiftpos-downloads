@@ -1,0 +1,67 @@
+name: build-161
+
+# Builds the Windows and macOS installers for the 1.6.1 hotfix from hotfix/1.6.1, exactly the way the published
+# releases were built, and attaches them to a DRAFT release. Nothing is published: the draft waits for the owner.
+on:
+  push:
+    branches: ['build-161']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+          - os: macos-latest
+            script: dist:mac
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Omarmohammed05/swiftpos
+          ref: hotfix/1.6.1
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: node tests/smoke.mjs
+      - run: node tests/concurrency.mjs
+      - run: node tests/features.mjs
+      - run: node tests/permissions.mjs
+      - run: node tests/catalogue.mjs
+      - run: node tests/import.mjs
+      - run: node tests/drawer.mjs
+      - run: node tests/sweep.mjs
+      - run: node tests/hotfix-161.mjs
+      - run: npm run ${{ matrix.script }} -- --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: mac downloads (HFS+ dmg + zip, gated on a real attach)
+        if: ${{ matrix.os == 'macos-latest' }}
+        run: bash scripts/make-mac-downloads.sh
+      - name: attach the installers to the draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.6.1
+          name: SwiftPOS 1.6.1
+          body: |
+            SwiftPOS 1.6.1 — إصلاحات فلوس وطباعة فقط، من غير أي ميزة جديدة.
+
+            - مبلغ المرتجع بقى نسبة من اللي اتدفع فعلاً بعد الخصم والضريبة، ومش ممكن يزيد عن المدفوع.
+            - مرتجع البيع الآجل بينقص رصيد العميل بدل ما يفضل الدين زي ما هو.
+            - إعدادات الطابعة (عرض الورق، ترتيب العربي، صفحة الحروف، القص) بقت بتتحفظ فعلاً.
+          draft: true
+          files: |
+            release/*.exe
+            release/*.dmg
+            release/*.zip
