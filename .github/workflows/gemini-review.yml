@@ -1,0 +1,36 @@
+name: gemini-review
+
+# A second reader on every push: the diff goes to Gemini and the answer lands in the run summary. It never fails the
+# build, and with no GEMINI_API_KEY secret it says so and does nothing.
+on:
+  push:
+    branches: ['ci-tests']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Omarmohammed05/swiftpos
+          ref: feat/print-raster-status
+          token: ${{ secrets.SOURCE_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git fetch origin master --depth=1
+      - run: node scripts/gemini-review.mjs
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemini-review
+          path: gemini-review.md
+          if-no-files-found: ignore
