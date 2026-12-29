@@ -1,0 +1,41 @@
+name: screens
+
+# Takes the screenshots of the screens that changed on the runner and uploads them, so a person can look at the
+# pixels before anything is published. Nothing here writes to the source repo.
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'branch or tag in Omarmohammed05/swiftpos to screenshot'
+        required: true
+        default: 'feat/print-raster-status'
+  push:
+    branches: ['ci-tests']
+
+permissions:
+  contents: read
+
+jobs:
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Omarmohammed05/swiftpos
+          ref: ${{ inputs.source_ref || 'feat/print-raster-status' }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: mkdir -p /downloads/shots-review
+      - run: xvfb-run -a node scripts/shots-review.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-review
+          path: /downloads/shots-review
+          if-no-files-found: warn
