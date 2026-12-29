@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: sudo mkdir -p /downloads/shots && sudo chmod -R 777 /downloads
+      # the print tests read the PDF they produce back as text, which needs pdftotext on the runner
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: npx playwright install --with-deps chromium
       # every child process a test starts needs node on its own PATH: GITHUB_PATH only helps the steps that follow,
       # while these tests pass a copy of the environment to the app they launch
