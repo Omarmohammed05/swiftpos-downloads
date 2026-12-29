@@ -27,5 +27,8 @@ jobs:
       - run: npm run build
       - run: sudo mkdir -p /downloads/shots && sudo chmod -R 777 /downloads
       - run: npx playwright install --with-deps chromium
-      - run: echo "$(dirname "$(command -v node)")" >> $GITHUB_PATH
+      # every child process a test starts needs node on its own PATH: GITHUB_PATH only helps the steps that follow,
+      # while these tests pass a copy of the environment to the app they launch
+      - run: echo "PATH=$(dirname "$(command -v node)"):$PATH" >> $GITHUB_ENV
+      - run: node -e "console.log(process.execPath, process.env.PATH)"
       - run: xvfb-run -a npm run test:ci
