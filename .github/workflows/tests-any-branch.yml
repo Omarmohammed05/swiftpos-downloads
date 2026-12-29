@@ -33,5 +33,7 @@ jobs:
       # the screenshot tests write under /downloads/shots on the shop machine; on a runner that path is created here
       - run: sudo mkdir -p /downloads/shots && sudo chmod -R 777 /downloads
       - run: npx playwright install --with-deps chromium
+      # the print tests read the PDF they produce back as text, which needs pdftotext on the runner
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - run: echo "$(dirname "$(command -v node)")" >> $GITHUB_PATH
       - run: xvfb-run -a npm run test:ci
