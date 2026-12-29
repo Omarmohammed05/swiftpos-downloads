@@ -33,4 +33,4 @@ jobs:
       # the screenshot tests write under /downloads/shots on the shop machine; on a runner that path is created here
       - run: sudo mkdir -p /downloads/shots && sudo chmod 777 /downloads/shots
       - run: npx playwright install --with-deps chromium
-      - run: xvfb-run -a npm test
+      - run: xvfb-run -a npm run test:ci
